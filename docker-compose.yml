@@ -1,0 +1,51 @@
+# Testbed: nginx server + curl client on a private bridge network.
+# netem/tcpdump run in "sidecar" containers that share each side's network
+# namespace (network_mode: service:X). This keeps the measured containers
+# clean: their cgroup CPU counters only contain nginx / curl work.
+name: http-versions
+
+services:
+  server:
+    image: nginx:mainline            # official image, built --with-http_v3_module, OpenSSL 3.5
+    container_name: hv-server
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+      - ./data:/usr/share/nginx/html:ro
+    networks: [testnet]
+
+  server-net:
+    image: nicolaka/netshoot         # has tc, ethtool, tcpdump, tshark
+    container_name: hv-server-net
+    network_mode: "service:server"
+    cap_add: [NET_ADMIN, NET_RAW]
+    command: ["sleep", "infinity"]
+    volumes:
+      - ./captures:/captures
+    depends_on: [server]
+
+  client:
+    image: alpine/curl-http3         # curl 8.11 + quiche: supports --http1.1, --http2, --http3-only
+    container_name: hv-client
+    entrypoint: ["sleep", "infinity"]
+    environment:
+      - SSLKEYLOGFILE=/captures/sslkeys.log   # lets Wireshark decrypt TLS and QUIC in the captures
+    volumes:
+      - ./work:/work:ro
+      - ./captures:/captures
+    networks: [testnet]
+    depends_on: [server]
+
+  client-net:
+    image: nicolaka/netshoot
+    container_name: hv-client-net
+    network_mode: "service:client"
+    cap_add: [NET_ADMIN, NET_RAW]
+    command: ["sleep", "infinity"]
+    volumes:
+      - ./captures:/captures
+    depends_on: [client]
+
+networks:
+  testnet:
+    driver: bridge
